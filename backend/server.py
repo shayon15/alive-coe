@@ -1,20 +1,31 @@
-from fastapi import FastAPI, APIRouter, HTTPException, BackgroundTasks
+from fastapi import FastAPI, APIRouter, HTTPException, BackgroundTasks, Depends, Header
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
 from pathlib import Path
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, EmailStr
 from typing import List, Optional, Dict, Any
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import asyncio
 import subprocess
 import json
+import jwt
+from passlib.context import CryptContext
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
+
+# Security
+SECRET_KEY = os.environ.get('JWT_SECRET_KEY', 'your-secret-key-change-in-production')
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 1440  # 24 hours
+
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+security = HTTPBearer()
 
 # MongoDB connection
 mongo_url = os.environ['MONGO_URL']
@@ -33,6 +44,35 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+
+# ==================== AUTHENTICATION MODELS ====================
+
+class User(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    username: str
+    email: Optional[str] = None
+    role: str  # 'admin' or 'user'
+    full_name: Optional[str] = None
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+class UserInDB(User):
+    hashed_password: str
+
+class UserCreate(BaseModel):
+    username: str
+    password: str
+    email: Optional[str] = None
+    full_name: Optional[str] = None
+    role: str = 'user'
+
+class UserLogin(BaseModel):
+    username: str
+    password: str
+
+class Token(BaseModel):
+    access_token: str
+    token_type: str
+    user: User
 
 # ==================== DATA MODELS ====================
 
@@ -58,9 +98,10 @@ class MigrationTask(BaseModel):
     vm_ids: List[str]
     vm_names: List[str]
     environment_id: str
-    status: str  # pending, pre_migration, migrating, post_migration, completed, failed
+    status: str
     created_at: str
     updated_at: str
+    created_by: str  # username
     pre_migration_status: Optional[str] = None
     migration_status: Optional[str] = None
     post_migration_status: Optional[str] = None
@@ -71,9 +112,48 @@ class MigrationRequest(BaseModel):
     vm_ids: List[str]
     environment_id: str
 
+# ==================== AUTHENTICATION FUNCTIONS ====================
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    return pwd_context.verify(plain_password, hashed_password)
+
+def get_password_hash(password: str) -> str:
+    return pwd_context.hash(password)
+
+def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
+    to_encode = data.copy()
+    if expires_delta:
+        expire = datetime.now(timezone.utc) + expires_delta
+    else:
+        expire = datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    to_encode.update({"exp": expire})
+    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return encoded_jwt
+
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)) -> User:
+    try:
+        token = credentials.credentials
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        username: str = payload.get("sub")
+        if username is None:
+            raise HTTPException(status_code=401, detail="Invalid authentication credentials")
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token has expired")
+    except jwt.JWTError:
+        raise HTTPException(status_code=401, detail="Invalid authentication credentials")
+    
+    user_dict = await db.users.find_one({"username": username})
+    if user_dict is None:
+        raise HTTPException(status_code=401, detail="User not found")
+    
+    return User(**user_dict)
+
+async def get_current_admin(current_user: User = Depends(get_current_user)) -> User:
+    if current_user.role != 'admin':
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return current_user
+
 # ==================== MOCK DATA ====================
-# This section contains mock data for vCenter environments and VMs
-# Replace with actual vCenter API calls when ready
 
 MOCK_ENVIRONMENTS = [
     {
@@ -141,11 +221,22 @@ MOCK_VMS = {
             "storage_gb": 50,
             "ip_address": "192.168.1.13",
             "environment_id": "env-1"
+        },
+        {
+            "id": "vm-5",
+            "name": "backup-server",
+            "status": "Stopped",
+            "cpu": 2,
+            "memory_gb": 4,
+            "os": "CentOS 8",
+            "storage_gb": 200,
+            "ip_address": "192.168.1.14",
+            "environment_id": "env-1"
         }
     ],
     "env-2": [
         {
-            "id": "vm-5",
+            "id": "vm-6",
             "name": "dev-web-01",
             "status": "Running",
             "cpu": 2,
@@ -156,7 +247,7 @@ MOCK_VMS = {
             "environment_id": "env-2"
         },
         {
-            "id": "vm-6",
+            "id": "vm-7",
             "name": "dev-db-01",
             "status": "Running",
             "cpu": 4,
@@ -167,7 +258,7 @@ MOCK_VMS = {
             "environment_id": "env-2"
         },
         {
-            "id": "vm-7",
+            "id": "vm-8",
             "name": "dev-test-01",
             "status": "Stopped",
             "cpu": 2,
@@ -180,7 +271,7 @@ MOCK_VMS = {
     ],
     "env-3": [
         {
-            "id": "vm-8",
+            "id": "vm-9",
             "name": "staging-web-01",
             "status": "Running",
             "cpu": 4,
@@ -191,7 +282,7 @@ MOCK_VMS = {
             "environment_id": "env-3"
         },
         {
-            "id": "vm-9",
+            "id": "vm-10",
             "name": "staging-app-01",
             "status": "Running",
             "cpu": 4,
@@ -205,107 +296,35 @@ MOCK_VMS = {
 }
 
 # ==================== VCENTER INTEGRATION ====================
-# TODO: Replace these functions with actual vCenter API calls
 
 def get_vcenter_environments():
-    """
-    Mock function to get vCenter environments.
-    
-    TO REPLACE WITH REAL IMPLEMENTATION:
-    1. Install pyVmomi: pip install pyvmomi
-    2. Import: from pyVim.connect import SmartConnect, Disconnect
-    3. Connect to vCenter with credentials
-    4. Retrieve datacenter/cluster information
-    
-    Example real implementation:
-    from pyVim.connect import SmartConnect
-    import ssl
-    
-    context = ssl.SSLContext(ssl.PROTOCOL_TLSv1_2)
-    context.verify_mode = ssl.CERT_NONE
-    
-    si = SmartConnect(
-        host=vcenter_host,
-        user=vcenter_user,
-        pwd=vcenter_password,
-        sslContext=context
-    )
-    """
     return MOCK_ENVIRONMENTS
 
 def get_vcenter_vms(environment_id: str):
-    """
-    Mock function to get VMs from a vCenter environment.
-    
-    TO REPLACE WITH REAL IMPLEMENTATION:
-    Use pyVmomi to query VMs from vCenter:
-    
-    from pyVmomi import vim
-    
-    content = si.RetrieveContent()
-    container = content.viewManager.CreateContainerView(
-        content.rootFolder, [vim.VirtualMachine], True
-    )
-    
-    for vm in container.view:
-        vm_data = {
-            'name': vm.name,
-            'status': vm.runtime.powerState,
-            'cpu': vm.config.hardware.numCPU,
-            'memory_gb': vm.config.hardware.memoryMB / 1024,
-            'os': vm.config.guestFullName,
-            'ip_address': vm.guest.ipAddress
-        }
-    """
     return MOCK_VMS.get(environment_id, [])
 
 # ==================== ANSIBLE PLAYBOOK EXECUTION ====================
 
 class AnsibleExecutor:
-    """
-    Handles execution of Ansible playbooks for migration tasks.
-    
-    Configuration:
-    - Set ANSIBLE_HOST in .env to point to your Ansible control machine
-    - Set ANSIBLE_USER and ANSIBLE_SSH_KEY if needed
-    - Playbooks should be accessible on the remote machine
-    """
-    
     def __init__(self):
         self.ansible_host = os.environ.get('ANSIBLE_HOST', 'ansible-control.example.com')
         self.ansible_user = os.environ.get('ANSIBLE_USER', 'ansible')
         self.playbook_path = os.environ.get('ANSIBLE_PLAYBOOK_PATH', '/opt/ansible/playbooks')
     
     async def execute_playbook(self, playbook_name: str, extra_vars: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Execute an Ansible playbook on the remote Ansible control machine.
-        
-        Args:
-            playbook_name: Name of the playbook file (e.g., 'pre_migration.yml')
-            extra_vars: Dictionary of extra variables to pass to the playbook
-        
-        Returns:
-            Dictionary with execution results
-        """
         try:
-            # Convert extra_vars to JSON string
             extra_vars_json = json.dumps(extra_vars)
-            
-            # Build the ansible-playbook command
-            # This uses SSH to execute on remote machine
             command = [
                 'ssh',
                 f'{self.ansible_user}@{self.ansible_host}',
                 f'ansible-playbook {self.playbook_path}/{playbook_name}',
                 f'--extra-vars \'{extra_vars_json}\'',
                 '--inventory', f'{self.playbook_path}/inventory',
-                '-v'  # Verbose output
+                '-v'
             ]
             
             logger.info(f"Executing Ansible playbook: {playbook_name}")
-            logger.info(f"Command: {' '.join(command)}")
             
-            # Execute the command
             process = await asyncio.create_subprocess_exec(
                 *command,
                 stdout=asyncio.subprocess.PIPE,
@@ -313,7 +332,6 @@ class AnsibleExecutor:
             )
             
             stdout, stderr = await process.communicate()
-            
             stdout_str = stdout.decode('utf-8') if stdout else ''
             stderr_str = stderr.decode('utf-8') if stderr else ''
             
@@ -326,219 +344,140 @@ class AnsibleExecutor:
                     'return_code': process.returncode
                 }
             else:
-                logger.error(f"Playbook {playbook_name} failed with return code {process.returncode}")
+                logger.error(f"Playbook {playbook_name} failed")
                 return {
                     'success': False,
                     'stdout': stdout_str,
                     'stderr': stderr_str,
                     'return_code': process.returncode,
-                    'error': f"Playbook execution failed with return code {process.returncode}"
+                    'error': f"Playbook execution failed"
                 }
-                
         except Exception as e:
-            logger.error(f"Error executing playbook {playbook_name}: {str(e)}")
-            return {
-                'success': False,
-                'error': str(e)
-            }
+            logger.error(f"Error executing playbook: {str(e)}")
+            return {'success': False, 'error': str(e)}
     
     async def run_pre_migration(self, vm_names: List[str]) -> Dict[str, Any]:
-        """Execute pre-migration playbook"""
-        return await self.execute_playbook(
-            'pre_migration.yml',
-            {'vm_names': vm_names, 'task_type': 'pre_migration'}
-        )
+        return await self.execute_playbook('pre_migration.yml', {'vm_names': vm_names})
     
     async def run_migration(self, vm_names: List[str]) -> Dict[str, Any]:
-        """Execute main migration playbook"""
-        return await self.execute_playbook(
-            'migration.yml',
-            {'vm_names': vm_names, 'task_type': 'migration'}
-        )
+        return await self.execute_playbook('migration.yml', {'vm_names': vm_names})
     
     async def run_post_migration(self, vm_names: List[str]) -> Dict[str, Any]:
-        """Execute post-migration playbook"""
-        return await self.execute_playbook(
-            'post_migration.yml',
-            {'vm_names': vm_names, 'task_type': 'post_migration'}
-        )
+        return await self.execute_playbook('post_migration.yml', {'vm_names': vm_names})
 
 ansible_executor = AnsibleExecutor()
 
 # ==================== OPENSHIFT API INTEGRATION ====================
 
 class OpenShiftClient:
-    """
-    Handles integration with OpenShift Virtualization API.
-    
-    Configuration:
-    - Set OPENSHIFT_API_URL in .env
-    - Set OPENSHIFT_TOKEN for authentication
-    """
-    
     def __init__(self):
         self.api_url = os.environ.get('OPENSHIFT_API_URL', 'https://api.openshift.example.com')
         self.token = os.environ.get('OPENSHIFT_TOKEN', '')
     
     async def create_vm(self, vm_data: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Create a VM in OpenShift Virtualization.
-        
-        MOCKED FOR NOW - Replace with actual OpenShift API calls.
-        
-        TO REPLACE WITH REAL IMPLEMENTATION:
-        1. Install kubernetes client: pip install kubernetes
-        2. Import: from kubernetes import client, config
-        3. Use OpenShift API to create VirtualMachine resources
-        
-        Example real implementation:
-        from kubernetes import client as k8s_client
-        
-        api_instance = k8s_client.CustomObjectsApi()
-        vm_manifest = {
-            'apiVersion': 'kubevirt.io/v1',
-            'kind': 'VirtualMachine',
-            'metadata': {'name': vm_data['name']},
-            'spec': {...}
-        }
-        
-        api_instance.create_namespaced_custom_object(
-            group='kubevirt.io',
-            version='v1',
-            namespace='default',
-            plural='virtualmachines',
-            body=vm_manifest
-        )
-        """
         logger.info(f"[MOCKED] Creating VM in OpenShift: {vm_data.get('name')}")
-        
-        # Mock response
-        await asyncio.sleep(1)  # Simulate API call
-        
+        await asyncio.sleep(1)
         return {
             'success': True,
             'vm_name': vm_data.get('name'),
             'openshift_vm_id': f"ocp-vm-{uuid.uuid4()}",
-            'status': 'Created',
-            'message': f"VM {vm_data.get('name')} created in OpenShift (MOCKED)"
+            'status': 'Created'
         }
     
     async def get_vm_status(self, vm_name: str) -> Dict[str, Any]:
-        """Get VM status from OpenShift (MOCKED)"""
-        logger.info(f"[MOCKED] Getting VM status from OpenShift: {vm_name}")
-        
+        logger.info(f"[MOCKED] Getting VM status: {vm_name}")
         await asyncio.sleep(0.5)
-        
-        return {
-            'success': True,
-            'vm_name': vm_name,
-            'status': 'Running',
-            'phase': 'Running'
-        }
+        return {'success': True, 'vm_name': vm_name, 'status': 'Running'}
 
 openshift_client = OpenShiftClient()
 
-# ==================== BACKGROUND MIGRATION TASK ====================
+# ==================== MIGRATION TASK ====================
 
 async def execute_migration_task(task_id: str, vm_names: List[str]):
-    """
-    Background task that executes the full migration pipeline:
-    1. Pre-migration tasks (Ansible)
-    2. Migration to OpenShift (Ansible + OpenShift API)
-    3. Post-migration tasks (Ansible)
-    """
     try:
-        # Update task status
         await db.migration_tasks.update_one(
             {'id': task_id},
-            {'$set': {
-                'status': 'pre_migration',
-                'updated_at': datetime.now(timezone.utc).isoformat()
-            },
+            {'$set': {'status': 'pre_migration', 'updated_at': datetime.now(timezone.utc).isoformat()},
             '$push': {'logs': f'{datetime.now(timezone.utc).isoformat()}: Starting pre-migration tasks'}}
         )
         
-        # Step 1: Pre-migration
-        logger.info(f"Task {task_id}: Running pre-migration playbook")
         pre_result = await ansible_executor.run_pre_migration(vm_names)
-        
         if not pre_result.get('success'):
             raise Exception(f"Pre-migration failed: {pre_result.get('error')}")
         
         await db.migration_tasks.update_one(
             {'id': task_id},
-            {'$set': {
-                'pre_migration_status': 'completed',
-                'updated_at': datetime.now(timezone.utc).isoformat()
-            },
-            '$push': {'logs': f'{datetime.now(timezone.utc).isoformat()}: Pre-migration completed successfully'}}
+            {'$set': {'pre_migration_status': 'completed', 'status': 'migrating', 'updated_at': datetime.now(timezone.utc).isoformat()},
+            '$push': {'logs': f'{datetime.now(timezone.utc).isoformat()}: Pre-migration completed, starting migration'}}
         )
         
-        # Step 2: Migration
-        await db.migration_tasks.update_one(
-            {'id': task_id},
-            {'$set': {
-                'status': 'migrating',
-                'updated_at': datetime.now(timezone.utc).isoformat()
-            },
-            '$push': {'logs': f'{datetime.now(timezone.utc).isoformat()}: Starting migration tasks'}}
-        )
-        
-        logger.info(f"Task {task_id}: Running migration playbook")
         migration_result = await ansible_executor.run_migration(vm_names)
-        
         if not migration_result.get('success'):
             raise Exception(f"Migration failed: {migration_result.get('error')}")
         
         await db.migration_tasks.update_one(
             {'id': task_id},
-            {'$set': {
-                'migration_status': 'completed',
-                'updated_at': datetime.now(timezone.utc).isoformat()
-            },
-            '$push': {'logs': f'{datetime.now(timezone.utc).isoformat()}: Migration completed successfully'}}
+            {'$set': {'migration_status': 'completed', 'status': 'post_migration', 'updated_at': datetime.now(timezone.utc).isoformat()},
+            '$push': {'logs': f'{datetime.now(timezone.utc).isoformat()}: Migration completed, starting post-migration'}}
         )
         
-        # Step 3: Post-migration
-        await db.migration_tasks.update_one(
-            {'id': task_id},
-            {'$set': {
-                'status': 'post_migration',
-                'updated_at': datetime.now(timezone.utc).isoformat()
-            },
-            '$push': {'logs': f'{datetime.now(timezone.utc).isoformat()}: Starting post-migration tasks'}}
-        )
-        
-        logger.info(f"Task {task_id}: Running post-migration playbook")
         post_result = await ansible_executor.run_post_migration(vm_names)
-        
         if not post_result.get('success'):
             raise Exception(f"Post-migration failed: {post_result.get('error')}")
         
-        # Mark as completed
         await db.migration_tasks.update_one(
             {'id': task_id},
-            {'$set': {
-                'status': 'completed',
-                'post_migration_status': 'completed',
-                'updated_at': datetime.now(timezone.utc).isoformat()
-            },
-            '$push': {'logs': f'{datetime.now(timezone.utc).isoformat()}: Migration pipeline completed successfully'}}
+            {'$set': {'status': 'completed', 'post_migration_status': 'completed', 'updated_at': datetime.now(timezone.utc).isoformat()},
+            '$push': {'logs': f'{datetime.now(timezone.utc).isoformat()}: Migration completed successfully'}}
         )
         
-        logger.info(f"Task {task_id}: Migration completed successfully")
-        
+        logger.info(f"Task {task_id}: Migration completed")
     except Exception as e:
-        logger.error(f"Task {task_id}: Migration failed with error: {str(e)}")
+        logger.error(f"Task {task_id}: Failed - {str(e)}")
         await db.migration_tasks.update_one(
             {'id': task_id},
-            {'$set': {
-                'status': 'failed',
-                'error_message': str(e),
-                'updated_at': datetime.now(timezone.utc).isoformat()
-            },
+            {'$set': {'status': 'failed', 'error_message': str(e), 'updated_at': datetime.now(timezone.utc).isoformat()},
             '$push': {'logs': f'{datetime.now(timezone.utc).isoformat()}: ERROR - {str(e)}'}}
         )
+
+# ==================== AUTHENTICATION ROUTES ====================
+
+@api_router.post("/auth/register", response_model=User)
+async def register(user_data: UserCreate):
+    existing_user = await db.users.find_one({"username": user_data.username})
+    if existing_user:
+        raise HTTPException(status_code=400, detail="Username already exists")
+    
+    hashed_password = get_password_hash(user_data.password)
+    user = UserInDB(
+        username=user_data.username,
+        email=user_data.email,
+        full_name=user_data.full_name,
+        role=user_data.role,
+        hashed_password=hashed_password
+    )
+    
+    await db.users.insert_one(user.dict())
+    return User(**user.dict())
+
+@api_router.post("/auth/login", response_model=Token)
+async def login(user_data: UserLogin):
+    user_dict = await db.users.find_one({"username": user_data.username})
+    if not user_dict:
+        raise HTTPException(status_code=401, detail="Incorrect username or password")
+    
+    user_in_db = UserInDB(**user_dict)
+    if not verify_password(user_data.password, user_in_db.hashed_password):
+        raise HTTPException(status_code=401, detail="Incorrect username or password")
+    
+    access_token = create_access_token(data={"sub": user_in_db.username})
+    user = User(**user_dict)
+    
+    return Token(access_token=access_token, token_type="bearer", user=user)
+
+@api_router.get("/auth/me", response_model=User)
+async def get_me(current_user: User = Depends(get_current_user)):
+    return current_user
 
 # ==================== API ROUTES ====================
 
@@ -547,38 +486,30 @@ async def root():
     return {"message": "VMware to OpenShift Migration Center API"}
 
 @api_router.get("/environments", response_model=List[Environment])
-async def get_environments():
-    """
-    Get list of available vCenter environments.
-    """
+async def get_environments(current_user: User = Depends(get_current_user)):
     environments = get_vcenter_environments()
     return [Environment(**env) for env in environments]
 
 @api_router.get("/vms", response_model=List[VM])
-async def get_vms(environment_id: str):
-    """
-    Get list of VMs from a specific vCenter environment.
-    """
+async def get_vms(environment_id: str, current_user: User = Depends(get_current_user)):
     vms = get_vcenter_vms(environment_id)
     return [VM(**vm) for vm in vms]
 
 @api_router.post("/migrate")
-async def start_migration(request: MigrationRequest, background_tasks: BackgroundTasks):
-    """
-    Start migration process for selected VMs.
-    This triggers Ansible playbooks in the background.
-    """
+async def start_migration(
+    request: MigrationRequest,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user)
+):
     try:
-        # Get VM details
         vms = get_vcenter_vms(request.environment_id)
         selected_vms = [vm for vm in vms if vm['id'] in request.vm_ids]
         
         if not selected_vms:
-            raise HTTPException(status_code=404, detail="No VMs found with provided IDs")
+            raise HTTPException(status_code=404, detail="No VMs found")
         
         vm_names = [vm['name'] for vm in selected_vms]
         
-        # Create migration task
         task = MigrationTask(
             vm_ids=request.vm_ids,
             vm_names=vm_names,
@@ -586,16 +517,14 @@ async def start_migration(request: MigrationRequest, background_tasks: Backgroun
             status='pending',
             created_at=datetime.now(timezone.utc).isoformat(),
             updated_at=datetime.now(timezone.utc).isoformat(),
-            logs=[f'{datetime.now(timezone.utc).isoformat()}: Migration task created for VMs: {vm_names}']
+            created_by=current_user.username,
+            logs=[f'{datetime.now(timezone.utc).isoformat()}: Migration task created by {current_user.username}']
         )
         
-        # Save to database
         await db.migration_tasks.insert_one(task.dict())
-        
-        # Start background migration task
         background_tasks.add_task(execute_migration_task, task.id, vm_names)
         
-        logger.info(f"Migration task {task.id} started for VMs: {vm_names}")
+        logger.info(f"Migration task {task.id} started by {current_user.username}")
         
         return {
             'success': True,
@@ -603,32 +532,40 @@ async def start_migration(request: MigrationRequest, background_tasks: Backgroun
             'message': f'Migration started for {len(vm_names)} VM(s)',
             'vm_names': vm_names
         }
-        
     except Exception as e:
         logger.error(f"Error starting migration: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @api_router.get("/migration-status/{task_id}", response_model=MigrationTask)
-async def get_migration_status(task_id: str):
-    """
-    Get the status of a migration task.
-    """
+async def get_migration_status(task_id: str, current_user: User = Depends(get_current_user)):
     task = await db.migration_tasks.find_one({'id': task_id})
-    
     if not task:
-        raise HTTPException(status_code=404, detail="Migration task not found")
+        raise HTTPException(status_code=404, detail="Task not found")
+    
+    # Users can only see their own tasks unless they're admin
+    if current_user.role != 'admin' and task.get('created_by') != current_user.username:
+        raise HTTPException(status_code=403, detail="Access denied")
     
     return MigrationTask(**task)
 
 @api_router.get("/migration-tasks", response_model=List[MigrationTask])
-async def get_migration_tasks():
-    """
-    Get all migration tasks.
-    """
-    tasks = await db.migration_tasks.find().sort('created_at', -1).to_list(100)
+async def get_migration_tasks(current_user: User = Depends(get_current_user)):
+    # Admin sees all tasks, regular users see only their own
+    if current_user.role == 'admin':
+        tasks = await db.migration_tasks.find().sort('created_at', -1).to_list(100)
+    else:
+        tasks = await db.migration_tasks.find({'created_by': current_user.username}).sort('created_at', -1).to_list(100)
+    
     return [MigrationTask(**task) for task in tasks]
 
-# Include the router in the main app
+# ==================== ADMIN ROUTES ====================
+
+@api_router.get("/admin/users", response_model=List[User])
+async def get_all_users(current_user: User = Depends(get_current_admin)):
+    users = await db.users.find().to_list(100)
+    return [User(**user) for user in users]
+
+# Include router
 app.include_router(api_router)
 
 app.add_middleware(
@@ -638,6 +575,35 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ==================== STARTUP ====================
+
+@app.on_event("startup")
+async def startup_db():
+    # Create default users if they don't exist
+    admin_exists = await db.users.find_one({"username": "admin"})
+    if not admin_exists:
+        admin = UserInDB(
+            username="admin",
+            email="admin@example.com",
+            full_name="Administrator",
+            role="admin",
+            hashed_password=get_password_hash("admin123")
+        )
+        await db.users.insert_one(admin.dict())
+        logger.info("Default admin user created (username: admin, password: admin123)")
+    
+    user_exists = await db.users.find_one({"username": "user"})
+    if not user_exists:
+        user = UserInDB(
+            username="user",
+            email="user@example.com",
+            full_name="Regular User",
+            role="user",
+            hashed_password=get_password_hash("user123")
+        )
+        await db.users.insert_one(user.dict())
+        logger.info("Default user created (username: user, password: user123)")
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
