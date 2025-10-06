@@ -105,7 +105,7 @@ const LoginPage = () => {
             </div>
             <div>
               <CardTitle className="text-3xl font-bold text-white" data-testid="login-title">
-                Virtualization Manager
+                TechM ALiVE
               </CardTitle>
               <CardDescription className="text-slate-400 mt-2">
                 Sign in to manage VM migrations
@@ -396,7 +396,7 @@ const Dashboard = () => {
               </div>
               <div>
                 <h1 className="text-2xl font-bold bg-gradient-to-r from-blue-400 to-indigo-400 bg-clip-text text-transparent" data-testid="page-title">
-                  Virtualization Manager
+                  TechM ALiVE
                 </h1>
                 <p className="text-sm text-slate-400">VMware vCenter to OpenShift Virtualization</p>
               </div>

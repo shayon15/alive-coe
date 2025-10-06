@@ -39,3 +39,26 @@ code {
 ::-webkit-scrollbar-thumb:hover {
   background: #64748b;
 }
+/* Hide Emergent platform branding */
+[class*="emergent"],
+[class*="Emergent"],
+[id*="emergent"],
+[id*="Emergent"],
+div[style*="position: fixed"][style*="bottom"],
+div[style*="position: fixed"][style*="right"] {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+}
+
+/* More specific targeting for "Made with" text */
+div:has(> a[href*="emergent"]),
+a[href*="emergent.ai"],
+a[href*="emergentagent"] {
+  display: none !important;
+}
+
+/* Hide any fixed bottom-right elements (common position for platform branding) */
+body > div[style*="position: fixed"][style*="z-index"] {
+  display: none !important;
+}
