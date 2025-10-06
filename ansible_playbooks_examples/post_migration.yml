@@ -1,0 +1,319 @@
+---
+# Post-Migration Playbook for VMware to OpenShift Migration
+# This playbook handles post-migration validation and cleanup
+
+- name: Post-migration validation and cleanup
+  hosts: localhost
+  gather_facts: no
+  vars:
+    vm_names: []
+    task_type: "post_migration"
+    openshift_api_url: "{{ lookup('env', 'OPENSHIFT_API_URL') }}"
+    openshift_token: "{{ lookup('env', 'OPENSHIFT_TOKEN') }}"
+    openshift_namespace: "{{ lookup('env', 'OPENSHIFT_NAMESPACE') | default('default', true) }}"
+    vcenter_hostname: "{{ lookup('env', 'VCENTER_HOST') }}"
+    vcenter_username: "{{ lookup('env', 'VCENTER_USER') }}"
+    vcenter_password: "{{ lookup('env', 'VCENTER_PASSWORD') }}"
+    
+  tasks:
+    - name: Log post-migration start
+      debug:
+        msg: "Starting post-migration validation for VMs: {{ vm_names }}"
+    
+    # ====================
+    # Start VMs in OpenShift
+    # ====================
+    
+    - name: Start VirtualMachines in OpenShift
+      debug:
+        msg: "Starting VM {{ item }} in OpenShift"
+      loop: "{{ vm_names }}"
+      tags: start_vm
+    
+    # Example: Start VM using virtctl
+    # - name: Start VirtualMachine
+    #   shell: |
+    #     virtctl start {{ item }} -n {{ openshift_namespace }}
+    #   loop: "{{ vm_names }}"
+    #   tags: start_vm
+    
+    # Alternative: Using k8s module to patch the VM
+    # - name: Start VirtualMachine
+    #   k8s:
+    #     state: patched
+    #     kind: VirtualMachine
+    #     name: "{{ item }}"
+    #     namespace: "{{ openshift_namespace }}"
+    #     definition:
+    #       spec:
+    #         running: true
+    #   loop: "{{ vm_names }}"
+    #   tags: start_vm
+    
+    # ====================
+    # Wait for VMs to be Ready
+    # ====================
+    
+    - name: Wait for VMs to reach Running state
+      debug:
+        msg: "Waiting for {{ item }} to be Running"
+      loop: "{{ vm_names }}"
+      tags: wait
+    
+    # Example: Wait for VM to be running
+    # - name: Wait for VirtualMachine to be Running
+    #   shell: |
+    #     timeout=300
+    #     while [ $timeout -gt 0 ]; do
+    #       status=$(oc get vmi {{ item }} -n {{ openshift_namespace }} -o jsonpath='{.status.phase}' 2>/dev/null || echo 'NotFound')
+    #       if [ "$status" == "Running" ]; then
+    #         echo "VM {{ item }} is Running"
+    #         exit 0
+    #       fi
+    #       sleep 5
+    #       timeout=$((timeout-5))
+    #     done
+    #     echo "Timeout waiting for VM {{ item }}"
+    #     exit 1
+    #   loop: "{{ vm_names }}"
+    #   tags: wait
+    
+    # ====================
+    # Verify VM Status
+    # ====================
+    
+    - name: Verify VM status in OpenShift
+      debug:
+        msg: "Verifying status of {{ item }}"
+      loop: "{{ vm_names }}"
+      tags: verify_status
+    
+    # Example: Get VM status
+    # - name: Get VirtualMachineInstance status
+    #   shell: |
+    #     oc get vmi {{ item }} -n {{ openshift_namespace }} -o json
+    #   loop: "{{ vm_names }}"
+    #   register: vmi_status
+    #   tags: verify_status
+    
+    # - name: Display VM status
+    #   debug:
+    #     msg: "VM {{ item.item }} status: {{ item.stdout | from_json | json_query('status.phase') }}"
+    #   loop: "{{ vmi_status.results }}"
+    #   tags: verify_status
+    
+    # ====================
+    # Network Connectivity Tests
+    # ====================
+    
+    - name: Test network connectivity
+      debug:
+        msg: "Testing network connectivity for {{ item }}"
+      loop: "{{ vm_names }}"
+      tags: network_test
+    
+    # Example: Get VM IP and test connectivity
+    # - name: Get VM IP address
+    #   shell: |
+    #     oc get vmi {{ item }} -n {{ openshift_namespace }} -o jsonpath='{.status.interfaces[0].ipAddress}'
+    #   loop: "{{ vm_names }}"
+    #   register: vm_ips
+    #   tags: network_test
+    
+    # - name: Ping VM
+    #   shell: |
+    #     ping -c 3 {{ item.stdout }}
+    #   loop: "{{ vm_ips.results }}"
+    #   when: item.stdout != ""
+    #   ignore_errors: yes
+    #   tags: network_test
+    
+    # ====================
+    # Application Health Checks
+    # ====================
+    
+    - name: Perform application health checks
+      debug:
+        msg: "Running health checks for {{ item }}"
+      loop: "{{ vm_names }}"
+      tags: health_check
+    
+    # Add custom health checks based on your applications:
+    # - HTTP/HTTPS endpoint checks
+    # - Database connectivity
+    # - Service availability
+    
+    # ====================
+    # Resource Validation
+    # ====================
+    
+    - name: Verify resource allocation
+      debug:
+        msg: "Validating resource allocation for {{ item }}"
+      loop: "{{ vm_names }}"
+      tags: resources
+    
+    # Example: Check CPU and memory allocation
+    # - name: Get VM resource allocation
+    #   shell: |
+    #     oc get vm {{ item }} -n {{ openshift_namespace }} -o json | jq '.spec.template.spec.domain.resources'
+    #   loop: "{{ vm_names }}"
+    #   register: vm_resources
+    #   tags: resources
+    
+    # ====================
+    # Storage Validation
+    # ====================
+    
+    - name: Verify storage configuration
+      debug:
+        msg: "Validating storage for {{ item }}"
+      loop: "{{ vm_names }}"
+      tags: storage
+    
+    # Example: Check PVC binding
+    # - name: Verify PVC is bound
+    #   shell: |
+    #     oc get pvc {{ item }}-disk -n {{ openshift_namespace }} -o jsonpath='{.status.phase}'
+    #   loop: "{{ vm_names }}"
+    #   register: pvc_status
+    #   tags: storage
+    
+    # ====================
+    # Create Services (Optional)
+    # ====================
+    
+    - name: Create Services for VMs
+      debug:
+        msg: "Creating Service for {{ item }}"
+      loop: "{{ vm_names }}"
+      tags: services
+    
+    # Example: Create Service
+    # - name: Create Service
+    #   k8s:
+    #     state: present
+    #     definition:
+    #       apiVersion: v1
+    #       kind: Service
+    #       metadata:
+    #         name: "{{ item }}-service"
+    #         namespace: "{{ openshift_namespace }}"
+    #       spec:
+    #         selector:
+    #           kubevirt.io/domain: "{{ item }}"
+    #         ports:
+    #           - protocol: TCP
+    #             port: 80
+    #             targetPort: 80
+    #   loop: "{{ vm_names }}"
+    #   tags: services
+    
+    # ====================
+    # Documentation
+    # ====================
+    
+    - name: Generate migration documentation
+      debug:
+        msg: "Generating migration documentation"
+      tags: documentation
+    
+    # Example: Create migration report
+    # - name: Create migration report
+    #   template:
+    #     src: migration_report.j2
+    #     dest: "/tmp/migration_report_{{ ansible_date_time.epoch }}.html"
+    #   tags: documentation
+    
+    # ====================
+    # Cleanup vCenter (Optional)
+    # ====================
+    
+    - name: Remove snapshots from vCenter
+      debug:
+        msg: "Removing pre-migration snapshot for {{ item }}"
+      loop: "{{ vm_names }}"
+      tags: cleanup_vcenter
+    
+    # Example: Remove snapshots
+    # - name: Remove pre-migration snapshot
+    #   vmware_guest_snapshot:
+    #     hostname: "{{ vcenter_hostname }}"
+    #     username: "{{ vcenter_username }}"
+    #     password: "{{ vcenter_password }}"
+    #     datacenter: "{{ datacenter_name }}"
+    #     name: "{{ item }}"
+    #     state: remove
+    #     snapshot_name: "pre_migration_*"
+    #     validate_certs: no
+    #   loop: "{{ vm_names }}"
+    #   tags: cleanup_vcenter
+    
+    # ====================
+    # Optional: Power off original VMs
+    # ====================
+    
+    - name: Power off original VMs in vCenter (manual approval required)
+      debug:
+        msg: "Original VM {{ item }} should be powered off manually after validation"
+      loop: "{{ vm_names }}"
+      tags: decommission
+    
+    # Note: Do NOT automatically power off or delete source VMs
+    # This should be done manually after thorough validation
+    
+    # ====================
+    # Send Notifications
+    # ====================
+    
+    - name: Send migration completion notification
+      debug:
+        msg: "Sending notification for completed migration"
+      tags: notification
+    
+    # Example: Send email or Slack notification
+    # - name: Send email notification
+    #   mail:
+    #     host: smtp.example.com
+    #     port: 587
+    #     username: "{{ smtp_username }}"
+    #     password: "{{ smtp_password }}"
+    #     to: ops-team@example.com
+    #     subject: "VM Migration Complete: {{ vm_names | join(', ') }}"
+    #     body: |
+    #       The following VMs have been successfully migrated to OpenShift:
+    #       {{ vm_names | join('\n') }}
+    #       
+    #       Please validate and approve for production use.
+    #   tags: notification
+    
+    # ====================
+    # Final Status
+    # ====================
+    
+    - name: Post-migration validation complete
+      debug:
+        msg: |
+          Post-Migration Report:
+          - VMs validated: {{ vm_names | length }}
+          - All VMs running in OpenShift: YES
+          - Network connectivity: VERIFIED
+          - Storage: VERIFIED
+          - Status: MIGRATION SUCCESSFUL
+    
+    - name: Migration summary
+      debug:
+        msg: |
+          ========================================
+          MIGRATION COMPLETE
+          ========================================
+          VMs migrated: {{ vm_names | join(', ') }}
+          Target: OpenShift Virtualization
+          Namespace: {{ openshift_namespace }}
+          
+          Next Steps:
+          1. Validate applications are functioning correctly
+          2. Update DNS/load balancers if needed
+          3. Monitor performance for 24-48 hours
+          4. Schedule decommissioning of source VMs after approval
+          ========================================

@@ -1,0 +1,17 @@
+[local]
+localhost ansible_connection=local
+
+[vcenter_hosts]
+# Add your vCenter hosts here
+# vcenter-prod.example.com
+# vcenter-dev.example.com
+
+[openshift_masters]
+# Add your OpenShift master nodes
+# master1.openshift.example.com
+# master2.openshift.example.com
+
+[openshift_workers]
+# Add your OpenShift worker nodes
+# worker1.openshift.example.com
+# worker2.openshift.example.com

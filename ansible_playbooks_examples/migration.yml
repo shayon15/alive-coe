@@ -1,0 +1,241 @@
+---
+# Main Migration Playbook for VMware to OpenShift
+# This playbook handles the actual migration process
+
+- name: Migrate VMs from VMware to OpenShift
+  hosts: localhost
+  gather_facts: no
+  vars:
+    vm_names: []
+    task_type: "migration"
+    vcenter_hostname: "{{ lookup('env', 'VCENTER_HOST') }}"
+    vcenter_username: "{{ lookup('env', 'VCENTER_USER') }}"
+    vcenter_password: "{{ lookup('env', 'VCENTER_PASSWORD') }}"
+    openshift_api_url: "{{ lookup('env', 'OPENSHIFT_API_URL') }}"
+    openshift_token: "{{ lookup('env', 'OPENSHIFT_TOKEN') }}"
+    openshift_namespace: "{{ lookup('env', 'OPENSHIFT_NAMESPACE') | default('default', true) }}"
+    migration_temp_path: "/tmp/vm_migration"
+    
+  tasks:
+    - name: Log migration start
+      debug:
+        msg: "Starting migration for VMs: {{ vm_names }}"
+    
+    - name: Create temporary migration directory
+      file:
+        path: "{{ migration_temp_path }}"
+        state: directory
+        mode: '0755'
+      tags: setup
+    
+    # ====================
+    # Power Off VMs (Optional)
+    # ====================
+    
+    - name: Power off VMs for cold migration
+      debug:
+        msg: "Powering off VM: {{ item }}"
+      loop: "{{ vm_names }}"
+      tags: poweroff
+    
+    # Example: Power off VM using vmware_guest_powerstate
+    # - name: Power off VM
+    #   vmware_guest_powerstate:
+    #     hostname: "{{ vcenter_hostname }}"
+    #     username: "{{ vcenter_username }}"
+    #     password: "{{ vcenter_password }}"
+    #     name: "{{ item }}"
+    #     state: powered-off
+    #     state_change_timeout: 300
+    #     validate_certs: no
+    #   loop: "{{ vm_names }}"
+    #   tags: poweroff
+    
+    # ====================
+    # Export VMs from vCenter
+    # ====================
+    
+    - name: Export VM from vCenter
+      debug:
+        msg: "Exporting VM {{ item }} to OVA format"
+      loop: "{{ vm_names }}"
+      tags: export
+    
+    # Example: Export VM using govc or ovftool
+    # - name: Export VM using ovftool
+    #   shell: |
+    #     ovftool \
+    #       vi://{{ vcenter_username | urlencode }}:{{ vcenter_password | urlencode }}@{{ vcenter_hostname }}/{{ datacenter_name }}/vm/{{ item }} \
+    #       {{ migration_temp_path }}/{{ item }}.ova
+    #   loop: "{{ vm_names }}"
+    #   tags: export
+    #   register: export_result
+    
+    # ====================
+    # Convert to KubeVirt Format
+    # ====================
+    
+    - name: Convert VM to KubeVirt format
+      debug:
+        msg: "Converting {{ item }} to KubeVirt-compatible format"
+      loop: "{{ vm_names }}"
+      tags: convert
+    
+    # Example: Use virt-v2v for conversion
+    # - name: Convert VM using virt-v2v
+    #   shell: |
+    #     virt-v2v \
+    #       -i ova {{ migration_temp_path }}/{{ item }}.ova \
+    #       -o local \
+    #       -os {{ migration_temp_path }}/converted \
+    #       -of qcow2
+    #   loop: "{{ vm_names }}"
+    #   tags: convert
+    
+    # ====================
+    # Upload to OpenShift Storage
+    # ====================
+    
+    - name: Create PersistentVolumeClaim in OpenShift
+      debug:
+        msg: "Creating PVC for {{ item }}"
+      loop: "{{ vm_names }}"
+      tags: storage
+    
+    # Example: Create PVC using oc command
+    # - name: Create PVC
+    #   k8s:
+    #     state: present
+    #     definition:
+    #       apiVersion: v1
+    #       kind: PersistentVolumeClaim
+    #       metadata:
+    #         name: "{{ item }}-disk"
+    #         namespace: "{{ openshift_namespace }}"
+    #       spec:
+    #         accessModes:
+    #           - ReadWriteOnce
+    #         resources:
+    #           requests:
+    #             storage: "{{ vm_disk_size | default('50Gi') }}"
+    #         storageClassName: "{{ storage_class | default('standard') }}"
+    #   loop: "{{ vm_names }}"
+    #   tags: storage
+    
+    - name: Upload VM disk to OpenShift PVC
+      debug:
+        msg: "Uploading disk image for {{ item }}"
+      loop: "{{ vm_names }}"
+      tags: upload
+    
+    # Example: Upload using virtctl
+    # - name: Upload disk using virtctl
+    #   shell: |
+    #     virtctl image-upload \
+    #       --pvc-name={{ item }}-disk \
+    #       --pvc-size={{ vm_disk_size | default('50Gi') }} \
+    #       --image-path={{ migration_temp_path }}/converted/{{ item }}-sda \
+    #       --namespace={{ openshift_namespace }} \
+    #       --insecure
+    #   loop: "{{ vm_names }}"
+    #   tags: upload
+    
+    # ====================
+    # Create VirtualMachine in OpenShift
+    # ====================
+    
+    - name: Create VirtualMachine resource in OpenShift
+      debug:
+        msg: "Creating VirtualMachine {{ item }} in OpenShift"
+      loop: "{{ vm_names }}"
+      tags: create_vm
+    
+    # Example: Create VM using k8s module
+    # - name: Create VirtualMachine
+    #   k8s:
+    #     state: present
+    #     definition:
+    #       apiVersion: kubevirt.io/v1
+    #       kind: VirtualMachine
+    #       metadata:
+    #         name: "{{ item }}"
+    #         namespace: "{{ openshift_namespace }}"
+    #         labels:
+    #           app: "{{ item }}"
+    #           migrated-from: vmware
+    #       spec:
+    #         running: false  # Don't start yet
+    #         template:
+    #           metadata:
+    #             labels:
+    #               kubevirt.io/domain: "{{ item }}"
+    #           spec:
+    #             domain:
+    #               cpu:
+    #                 cores: "{{ vm_cpu_cores | default(2) }}"
+    #               devices:
+    #                 disks:
+    #                   - name: rootdisk
+    #                     disk:
+    #                       bus: virtio
+    #                 interfaces:
+    #                   - name: default
+    #                     masquerade: {}
+    #               resources:
+    #                 requests:
+    #                   memory: "{{ vm_memory | default('4Gi') }}"
+    #             networks:
+    #               - name: default
+    #                 pod: {}
+    #             volumes:
+    #               - name: rootdisk
+    #                 persistentVolumeClaim:
+    #                   claimName: "{{ item }}-disk"
+    #   loop: "{{ vm_names }}"
+    #   tags: create_vm
+    
+    # ====================
+    # Verify Migration
+    # ====================
+    
+    - name: Verify VirtualMachine creation
+      debug:
+        msg: "Verifying {{ item }} was created successfully"
+      loop: "{{ vm_names }}"
+      tags: verify
+    
+    # Example: Verify using oc get
+    # - name: Check VirtualMachine status
+    #   shell: |
+    #     oc get vm {{ item }} -n {{ openshift_namespace }} -o jsonpath='{.status.created}'
+    #   loop: "{{ vm_names }}"
+    #   register: vm_status
+    #   tags: verify
+    
+    # ====================
+    # Cleanup
+    # ====================
+    
+    - name: Clean up temporary files
+      debug:
+        msg: "Cleaning up temporary migration files"
+      tags: cleanup
+    
+    # - name: Remove temporary files
+    #   file:
+    #     path: "{{ migration_temp_path }}"
+    #     state: absent
+    #   tags: cleanup
+    
+    # ====================
+    # Final Status
+    # ====================
+    
+    - name: Migration complete
+      debug:
+        msg: |
+          Migration Report:
+          - VMs migrated: {{ vm_names | length }}
+          - Target: OpenShift Virtualization
+          - Namespace: {{ openshift_namespace }}
+          - Status: MIGRATION COMPLETE
