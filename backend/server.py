@@ -113,6 +113,53 @@ class MigrationRequest(BaseModel):
     vm_ids: List[str]
     environment_id: str
 
+class VCenterConfig(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    name: str
+    vcenter_host: str
+    username: str
+    password: str
+    description: Optional[str] = None
+    datacenter: Optional[str] = None
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+class VCenterConfigCreate(BaseModel):
+    name: str
+    vcenter_host: str
+    username: str
+    password: str
+    description: Optional[str] = None
+    datacenter: Optional[str] = None
+
+class OpenShiftConfig(BaseModel):
+    id: str = "openshift_config"
+    api_url: str
+    token: str
+    namespace: str = "default"
+    verify_ssl: bool = False
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+class OpenShiftConfigUpdate(BaseModel):
+    api_url: str
+    token: str
+    namespace: Optional[str] = "default"
+    verify_ssl: Optional[bool] = False
+
+class AnsibleConfig(BaseModel):
+    id: str = "ansible_config"
+    host: str
+    username: str
+    playbook_path: str
+    ssh_key_path: Optional[str] = None
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+class AnsibleConfigUpdate(BaseModel):
+    host: str
+    username: str
+    playbook_path: str
+    ssh_key_path: Optional[str] = None
+
 # ==================== AUTHENTICATION FUNCTIONS ====================
 
 # ==================== AUTHENTICATION FUNCTIONS ====================
@@ -482,6 +529,121 @@ async def login(user_data: UserLogin):
 async def get_me(current_user: User = Depends(get_current_user)):
     return current_user
 
+# ==================== SETTINGS ROUTES ====================
+
+@api_router.get("/settings/vcenter", response_model=List[VCenterConfig])
+async def get_vcenter_configs(current_user: User = Depends(get_current_user)):
+    """Get all vCenter configurations"""
+    configs = await db.vcenter_configs.find().to_list(100)
+    if not configs:
+        # Return mock data if no configs exist
+        return [VCenterConfig(**env) for env in MOCK_ENVIRONMENTS]
+    return [VCenterConfig(**config) for config in configs]
+
+@api_router.post("/settings/vcenter", response_model=VCenterConfig)
+async def create_vcenter_config(config: VCenterConfigCreate, current_user: User = Depends(get_current_admin)):
+    """Create new vCenter configuration (Admin only)"""
+    new_config = VCenterConfig(**config.dict())
+    await db.vcenter_configs.insert_one(new_config.dict())
+    logger.info(f"vCenter config created: {new_config.name} by {current_user.username}")
+    return new_config
+
+@api_router.put("/settings/vcenter/{config_id}", response_model=VCenterConfig)
+async def update_vcenter_config(
+    config_id: str,
+    config: VCenterConfigCreate,
+    current_user: User = Depends(get_current_admin)
+):
+    """Update vCenter configuration (Admin only)"""
+    existing = await db.vcenter_configs.find_one({"id": config_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Configuration not found")
+    
+    updated_config = VCenterConfig(
+        id=config_id,
+        **config.dict(),
+        created_at=existing.get("created_at", datetime.now(timezone.utc).isoformat())
+    )
+    
+    await db.vcenter_configs.update_one(
+        {"id": config_id},
+        {"$set": updated_config.dict()}
+    )
+    
+    logger.info(f"vCenter config updated: {config_id} by {current_user.username}")
+    return updated_config
+
+@api_router.delete("/settings/vcenter/{config_id}")
+async def delete_vcenter_config(config_id: str, current_user: User = Depends(get_current_admin)):
+    """Delete vCenter configuration (Admin only)"""
+    result = await db.vcenter_configs.delete_one({"id": config_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Configuration not found")
+    
+    logger.info(f"vCenter config deleted: {config_id} by {current_user.username}")
+    return {"success": True, "message": "Configuration deleted"}
+
+@api_router.get("/settings/openshift", response_model=OpenShiftConfig)
+async def get_openshift_config(current_user: User = Depends(get_current_user)):
+    """Get OpenShift configuration"""
+    config = await db.openshift_config.find_one({"id": "openshift_config"})
+    if not config:
+        # Return default config
+        return OpenShiftConfig(
+            api_url=os.environ.get('OPENSHIFT_API_URL', 'https://api.openshift.example.com'),
+            token=os.environ.get('OPENSHIFT_TOKEN', ''),
+            namespace='default',
+            verify_ssl=False
+        )
+    return OpenShiftConfig(**config)
+
+@api_router.put("/settings/openshift", response_model=OpenShiftConfig)
+async def update_openshift_config(
+    config: OpenShiftConfigUpdate,
+    current_user: User = Depends(get_current_admin)
+):
+    """Update OpenShift configuration (Admin only)"""
+    updated_config = OpenShiftConfig(**config.dict())
+    
+    await db.openshift_config.update_one(
+        {"id": "openshift_config"},
+        {"$set": updated_config.dict()},
+        upsert=True
+    )
+    
+    logger.info(f"OpenShift config updated by {current_user.username}")
+    return updated_config
+
+@api_router.get("/settings/ansible", response_model=AnsibleConfig)
+async def get_ansible_config(current_user: User = Depends(get_current_user)):
+    """Get Ansible configuration"""
+    config = await db.ansible_config.find_one({"id": "ansible_config"})
+    if not config:
+        return AnsibleConfig(
+            host=os.environ.get('ANSIBLE_HOST', 'ansible-control.example.com'),
+            username=os.environ.get('ANSIBLE_USER', 'ansible'),
+            playbook_path=os.environ.get('ANSIBLE_PLAYBOOK_PATH', '/opt/ansible/playbooks'),
+            ssh_key_path=None
+        )
+    return AnsibleConfig(**config)
+
+@api_router.put("/settings/ansible", response_model=AnsibleConfig)
+async def update_ansible_config(
+    config: AnsibleConfigUpdate,
+    current_user: User = Depends(get_current_admin)
+):
+    """Update Ansible configuration (Admin only)"""
+    updated_config = AnsibleConfig(**config.dict())
+    
+    await db.ansible_config.update_one(
+        {"id": "ansible_config"},
+        {"$set": updated_config.dict()},
+        upsert=True
+    )
+    
+    logger.info(f"Ansible config updated by {current_user.username}")
+    return updated_config
+
 # ==================== API ROUTES ====================
 
 @api_router.get("/")
@@ -490,7 +652,22 @@ async def root():
 
 @api_router.get("/environments", response_model=List[Environment])
 async def get_environments(current_user: User = Depends(get_current_user)):
-    environments = get_vcenter_environments()
+    # Try to get from database first
+    configs = await db.vcenter_configs.find().to_list(100)
+    if configs:
+        environments = [
+            {
+                "id": config["id"],
+                "name": config["name"],
+                "vcenter_host": config["vcenter_host"],
+                "description": config.get("description")
+            }
+            for config in configs
+        ]
+    else:
+        # Fallback to mock data
+        environments = get_vcenter_environments()
+    
     return [Environment(**env) for env in environments]
 
 @api_router.get("/vms", response_model=List[VM])
@@ -611,3 +788,4 @@ async def startup_db():
 @app.on_event("shutdown")
 async def shutdown_db_client():
     client.close()
+

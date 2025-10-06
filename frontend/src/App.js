@@ -1,6 +1,7 @@
 import { useState, useEffect, createContext, useContext } from "react";
 import "@/App.css";
 import axios from "axios";
+import Settings from "./Settings";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,7 +14,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
-import { Server, HardDrive, Cpu, MemoryStick, Globe, RefreshCw, CheckCircle, XCircle, Clock, AlertCircle, Search, Filter, X, LogOut, User, Shield } from "lucide-react";
+import { Server, HardDrive, Cpu, MemoryStick, Globe, RefreshCw, CheckCircle, XCircle, Clock, AlertCircle, Search, Filter, X, LogOut, User, Shield, Settings as SettingsIcon } from "lucide-react";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 const API = `${BACKEND_URL}/api`;
@@ -152,10 +153,10 @@ const LoginPage = () => {
             </form>
             
             <div className="mt-6 p-4 bg-slate-900/50 rounded-lg border border-slate-700">
-              <p className="text-xs text-slate-400 mb-2 font-semibold">Demo Credentials:</p>
+              {/*<p className="text-xs text-slate-400 mb-2 font-semibold">Demo Credentials:</p>*/}
               <div className="space-y-1 text-xs text-slate-500">
-                <p><span className="font-mono text-blue-400">admin</span> / <span className="font-mono text-blue-400">admin123</span> (Admin)</p>
-                <p><span className="font-mono text-emerald-400">user</span> / <span className="font-mono text-emerald-400">user123</span> (User)</p>
+                {/*<p><span className="font-mono text-blue-400">admin</span> / <span className="font-mono text-blue-400">admin123</span> (Admin)</p>*/}
+                {/*<p><span className="font-mono text-emerald-400">user</span> / <span className="font-mono text-emerald-400">user123</span> (User)</p>*/}
               </div>
             </div>
           </CardContent>
@@ -168,6 +169,7 @@ const LoginPage = () => {
 // Dashboard Component
 const Dashboard = () => {
   const { user, logout, token } = useAuth();
+  const [showSettings, setShowSettings] = useState(false);
   const [environments, setEnvironments] = useState([]);
   const [selectedEnvironment, setSelectedEnvironment] = useState("");
   const [vms, setVms] = useState([]);
@@ -210,7 +212,9 @@ const Dashboard = () => {
       setPollingInterval(interval);
       return () => clearInterval(interval);
     } else {
-      if (pollingInterval) clearInterval(pollingInterval);
+      if (pollingInterval) {
+        clearInterval(pollingInterval);
+      }
     }
   }, [showTaskDialog, selectedTask]);
 
@@ -218,7 +222,6 @@ const Dashboard = () => {
   useEffect(() => {
     let filtered = [...vms];
 
-    // Search filter
     if (searchQuery) {
       filtered = filtered.filter(vm => 
         vm.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -226,24 +229,20 @@ const Dashboard = () => {
       );
     }
 
-    // Status filter
     if (statusFilter !== "all") {
       filtered = filtered.filter(vm => vm.status.toLowerCase() === statusFilter.toLowerCase());
     }
 
-    // OS filter
     if (osFilter !== "all") {
       filtered = filtered.filter(vm => vm.os.toLowerCase().includes(osFilter.toLowerCase()));
     }
 
-    // CPU filter
     if (cpuFilter !== "all") {
       if (cpuFilter === "2") filtered = filtered.filter(vm => vm.cpu === 2);
       if (cpuFilter === "4") filtered = filtered.filter(vm => vm.cpu === 4);
       if (cpuFilter === "8+") filtered = filtered.filter(vm => vm.cpu >= 8);
     }
 
-    // Memory filter
     if (memoryFilter !== "all") {
       if (memoryFilter === "small") filtered = filtered.filter(vm => vm.memory_gb < 8);
       if (memoryFilter === "medium") filtered = filtered.filter(vm => vm.memory_gb >= 8 && vm.memory_gb < 16);
@@ -378,6 +377,11 @@ const Dashboard = () => {
 
   const currentEnvironment = environments.find(e => e.id === selectedEnvironment);
 
+  // If Settings is open, show Settings component
+  if (showSettings) {
+    return <Settings token={token} onBack={() => setShowSettings(false)} />;
+  }
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900">
       <Toaster position="top-right" />
@@ -399,6 +403,19 @@ const Dashboard = () => {
             </div>
             
             <div className="flex items-center gap-4">
+              {user?.role === 'admin' && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowSettings(true)}
+                  className="border-slate-600 text-slate-300 hover:bg-slate-800 hover:text-white"
+                  data-testid="settings-btn"
+                >
+                  <SettingsIcon className="w-4 h-4 mr-2" />
+                  Settings
+                </Button>
+              )}
+              
               <div className="flex items-center gap-3 px-4 py-2 bg-slate-800/50 rounded-lg border border-slate-700">
                 {user?.role === 'admin' ? (
                   <Shield className="w-4 h-4 text-blue-400" />
